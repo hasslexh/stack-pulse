@@ -1,0 +1,509 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+<title>Stack Pulse — One-Tap Arcade Stacker</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; user-select: none; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: #0f172a;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+    touch-action: manipulation;
+  }
+  canvas { display: block; width: 100%; height: 100%; cursor: pointer; }
+  .hud {
+    position: fixed; inset: 0; pointer-events: none;
+    display: flex; flex-direction: column; align-items: center;
+    padding-top: 42px;
+  }
+  .score {
+    font-size: clamp(54px, 12vw, 84px);
+    font-weight: 900; color: #fff;
+    text-shadow: 0 6px 24px rgba(0,0,0,.35);
+    line-height: 1; letter-spacing: -2px;
+    transition: transform .12s ease;
+  }
+  .score.pop { transform: scale(1.18); }
+  .combo {
+    margin-top: 8px;
+    font-size: 16px; font-weight: 800; letter-spacing: 1.5px;
+    color: #fde047; text-transform: uppercase;
+    text-shadow: 0 2px 10px rgba(0,0,0,.4);
+    min-height: 22px;
+    opacity: 0; transform: translateY(6px);
+    transition: all .18s ease;
+  }
+  .combo.show { opacity: 1; transform: translateY(0); }
+  .best-pill {
+    position: fixed; top: 18px; right: 18px;
+    background: rgba(15,23,42,.42); border: 1px solid rgba(255,255,255,.22);
+    backdrop-filter: blur(8px);
+    color: #f8fafc; font-size: 13px; font-weight: 700;
+    padding: 7px 14px; border-radius: 999px;
+  }
+  .sound-btn {
+    position: fixed; top: 18px; left: 18px;
+    background: rgba(15,23,42,.42); border: 1px solid rgba(255,255,255,.22);
+    backdrop-filter: blur(8px);
+    color: #fff; font-size: 15px; font-weight: 700;
+    width: 36px; height: 36px; border-radius: 50%;
+    cursor: pointer; pointer-events: auto;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .overlay {
+    position: fixed; inset: 0;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    text-align: center; padding: 24px;
+    background: rgba(15,23,42,.28);
+    transition: opacity .25s ease;
+  }
+  .overlay.hidden { opacity: 0; pointer-events: none; }
+  .title {
+    font-size: clamp(44px, 10vw, 68px); font-weight: 900; letter-spacing: -2px;
+    color: #fff; text-shadow: 0 8px 30px rgba(0,0,0,.38);
+  }
+  .subtitle {
+    margin-top: 8px; font-size: 16px; font-weight: 600; color: rgba(255,255,255,.88);
+    letter-spacing: .5px;
+  }
+  .play-btn {
+    margin-top: 32px;
+    background: #fff; color: #0f172a;
+    border: none; border-radius: 999px;
+    padding: 16px 46px; font-size: 19px; font-weight: 900; letter-spacing: .6px;
+    box-shadow: 0 14px 36px rgba(0,0,0,.28);
+    cursor: pointer; pointer-events: auto;
+    transition: transform .12s ease, box-shadow .12s ease;
+  }
+  .play-btn:hover { transform: translateY(-2px) scale(1.03); }
+  .play-btn:active { transform: scale(.96); }
+  .hint {
+    margin-top: 16px; font-size: 13px; color: rgba(255,255,255,.72); font-weight: 600;
+  }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div class="hud">
+  <div class="score" id="scoreEl">0</div>
+  <div class="combo" id="comboEl"></div>
+</div>
+<button class="sound-btn" id="soundBtn" title="Toggle Sound">🔊</button>
+<div class="best-pill" id="bestEl">BEST 0</div>
+
+<div class="overlay" id="startOverlay">
+  <div class="title">STACK PULSE</div>
+  <div class="subtitle">Tap with rhythm. Align perfectly. Go higher.</div>
+  <button class="play-btn" id="startBtn">PLAY</button>
+  <div class="hint">Click • Tap • Spacebar</div>
+</div>
+
+<div class="overlay hidden" id="overOverlay">
+  <div class="title" id="overScore">0</div>
+  <div class="subtitle" id="overSub">BEST 0</div>
+  <button class="play-btn" id="retryBtn">PLAY AGAIN</button>
+  <div class="hint">Spacebar / Tap to restart</div>
+</div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d');
+  const scoreEl = document.getElementById('scoreEl');
+  const comboEl = document.getElementById('comboEl');
+  const bestEl = document.getElementById('bestEl');
+  const startOverlay = document.getElementById('startOverlay');
+  const overOverlay = document.getElementById('overOverlay');
+  const overScore = document.getElementById('overScore');
+  const overSub = document.getElementById('overSub');
+  const soundBtn = document.getElementById('soundBtn');
+
+  let W = 0, H = 0, dpr = 1;
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    W = window.innerWidth;
+    H = window.innerHeight;
+    canvas.width = Math.floor(W * dpr);
+    canvas.height = Math.floor(H * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  // ---- Lightweight Web Audio Synth (zero external assets) ----
+  let audioCtx = null;
+  let muted = false;
+  soundBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    muted = !muted;
+    soundBtn.textContent = muted ? '🔇' : '🔊';
+  });
+  function tone(freq, dur = 0.14, type = 'triangle', vol = 0.16, slideTo = null) {
+    if (muted) return;
+    try {
+      if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+      if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, audioCtx.currentTime + dur);
+      gain.gain.setValueAtTime(vol, audioCtx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + dur);
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start();
+      osc.stop(audioCtx.currentTime + dur);
+    } catch {}
+  }
+
+  // ---- Game State ----
+  const BLOCK_H = 34;
+  const PERFECT_TOL = 7;
+  const BASE_SPEED = 240;
+
+  let best = parseInt(localStorage.getItem('stack_pulse_best') || '0', 10) || 0;
+  bestEl.textContent = `BEST ${best}`;
+
+  let state = 'menu'; // menu | playing | over
+  let blocks = [];
+  let debris = [];
+  let pulses = [];
+  let particles = [];
+  let mover = null;
+  let score = 0;
+  let combo = 0;
+  let cameraY = 0;
+  let targetCamY = 0;
+  let hueBase = 175;
+  let shake = 0;
+  let lastTime = performance.now();
+
+  function colorAt(idx) {
+    const h = (hueBase + idx * 9) % 360;
+    return {
+      top: `hsl(${h}, 76%, 62%)`,
+      front: `hsl(${h}, 70%, 48%)`,
+      side: `hsl(${h}, 70%, 38%)`,
+      rawH: h,
+    };
+  }
+
+  function resetGame() {
+    const baseW = Math.min(260, Math.max(170, W * 0.44));
+    hueBase = Math.floor(Math.random() * 360);
+    blocks = [{ x: -baseW / 2, w: baseW, y: 0, h: BLOCK_H, color: colorAt(0) }];
+    debris = [];
+    pulses = [];
+    particles = [];
+    score = 0;
+    combo = 0;
+    cameraY = 0;
+    targetCamY = 0;
+    shake = 0;
+    scoreEl.textContent = '0';
+    comboEl.classList.remove('show');
+    spawnMover();
+  }
+
+  function spawnMover() {
+    const top = blocks[blocks.length - 1];
+    const dir = blocks.length % 2 === 0 ? 1 : -1;
+    const travel = Math.max(220, Math.min(340, W * 0.46));
+    const speed = BASE_SPEED + Math.min(score * 7, 290);
+    mover = {
+      x: dir > 0 ? -travel : travel - top.w,
+      w: top.w,
+      y: top.y + BLOCK_H,
+      h: BLOCK_H,
+      dir,
+      speed,
+      limit: travel,
+      color: colorAt(blocks.length),
+    };
+  }
+
+  function popScore() {
+    scoreEl.classList.add('pop');
+    setTimeout(() => scoreEl.classList.remove('pop'), 110);
+  }
+
+  function spawnBurst(cx, y, hue, count = 14) {
+    for (let i = 0; i < count; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 70 + Math.random() * 190;
+      particles.push({
+        x: cx, y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd + 60,
+        size: 3 + Math.random() * 4,
+        life: 0.45 + Math.random() * 0.35,
+        maxLife: 0.8,
+        color: `hsl(${hue}, 92%, 72%)`,
+      });
+    }
+  }
+
+  function placeBlock() {
+    if (state !== 'playing' || !mover) return;
+    const prev = blocks[blocks.length - 1];
+    const diff = mover.x - prev.x;
+    const absDiff = Math.abs(diff);
+
+    // Missed completely -> Game Over
+    if (absDiff >= prev.w) {
+      debris.push({
+        x: mover.x, w: mover.w, y: mover.y, h: BLOCK_H,
+        vx: mover.dir * 120, vy: 80, rot: 0, vrot: mover.dir * 3.5,
+        color: mover.color,
+      });
+      mover = null;
+      state = 'over';
+      shake = 14;
+      tone(190, 0.35, 'sawtooth', 0.14, 75);
+      if (score > best) {
+        best = score;
+        localStorage.setItem('stack_pulse_best', String(best));
+        bestEl.textContent = `BEST ${best}`;
+        overSub.textContent = `NEW BEST! 🎉`;
+      } else {
+        overSub.textContent = `BEST ${best}`;
+      }
+      overScore.textContent = String(score);
+      setTimeout(() => overOverlay.classList.remove('hidden'), 240);
+      return;
+    }
+
+    let newX = mover.x;
+    let newW = mover.w;
+
+    if (absDiff <= PERFECT_TOL) {
+      // PERFECT SNAP!
+      newX = prev.x;
+      combo += 1;
+      // Reward generous combo streaks with slight width growth
+      if (combo >= 3) {
+        const grow = Math.min(18, 280 - prev.w);
+        if (grow > 0) {
+          newW = prev.w + grow;
+          newX = prev.x - grow / 2;
+        }
+      }
+      pulses.push({ x: newX, w: newW, y: mover.y, life: 0.45, color: mover.color.rawH });
+      spawnBurst(newX + newW / 2, mover.y + BLOCK_H / 2, mover.color.rawH, 16);
+      const pitch = 330 * Math.pow(1.06, Math.min(combo, 12));
+      tone(pitch, 0.18, 'triangle', 0.18, pitch * 1.15);
+      comboEl.textContent = combo >= 3 ? `PERFECT ×${combo}!` : 'PERFECT!';
+      comboEl.classList.add('show');
+    } else {
+      // Sliced overhang
+      combo = 0;
+      comboEl.classList.remove('show');
+      const overlap = prev.w - absDiff;
+      newW = overlap;
+      let sliceX, sliceW, sliceDir;
+      if (diff > 0) {
+        newX = mover.x;
+        sliceX = prev.x + prev.w;
+        sliceW = diff;
+        sliceDir = 1;
+      } else {
+        newX = prev.x;
+        sliceX = mover.x;
+        sliceW = absDiff;
+        sliceDir = -1;
+      }
+      debris.push({
+        x: sliceX, w: sliceW, y: mover.y, h: BLOCK_H,
+        vx: sliceDir * 90, vy: 50, rot: 0, vrot: sliceDir * 2.8,
+        color: mover.color,
+      });
+      tone(220 + Math.min(score * 4, 180), 0.1, 'sine', 0.14);
+    }
+
+    blocks.push({ x: newX, w: newW, y: mover.y, h: BLOCK_H, color: mover.color });
+    score += 1;
+    scoreEl.textContent = String(score);
+    popScore();
+
+    if (score > best) {
+      best = score;
+      localStorage.setItem('stack_pulse_best', String(best));
+      bestEl.textContent = `BEST ${best}`;
+    }
+
+    targetCamY = Math.max(0, (blocks.length - 5) * BLOCK_H);
+    spawnMover();
+  }
+
+  function startGame() {
+    resetGame();
+    state = 'playing';
+    startOverlay.classList.add('hidden');
+    overOverlay.classList.add('hidden');
+    tone(440, 0.12, 'triangle', 0.14, 660);
+  }
+
+  document.getElementById('startBtn').addEventListener('click', (e) => {
+    e.stopPropagation();
+    startGame();
+  });
+  document.getElementById('retryBtn').addEventListener('click', (e) => {
+    e.stopPropagation();
+    startGame();
+  });
+  window.addEventListener('pointerdown', (e) => {
+    if (e.target === soundBtn || e.target.tagName === 'BUTTON') return;
+    if (state === 'playing') placeBlock();
+  });
+  window.addEventListener('keydown', (e) => {
+    if (e.code === 'Space' || e.code === 'Enter') {
+      e.preventDefault();
+      if (state === 'playing') placeBlock();
+      else startGame();
+    }
+  });
+
+  // ---- Drawing Helpers ----
+  function drawBlock(b, screenBaseY) {
+    const cx = W / 2 + b.x;
+    const cy = screenBaseY - b.y + cameraY;
+    if (cy > H + 80 || cy < -120) return;
+
+    const bevel = 7;
+    // Front face
+    ctx.fillStyle = b.color.front;
+    ctx.fillRect(cx, cy - b.h, b.w, b.h);
+    // Top face highlight
+    ctx.fillStyle = b.color.top;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - b.h);
+    ctx.lineTo(cx + bevel, cy - b.h - bevel);
+    ctx.lineTo(cx + b.w + bevel, cy - b.h - bevel);
+    ctx.lineTo(cx + b.w, cy - b.h);
+    ctx.closePath();
+    ctx.fill();
+    // Side shadow face
+    ctx.fillStyle = b.color.side;
+    ctx.beginPath();
+    ctx.moveTo(cx + b.w, cy - b.h);
+    ctx.lineTo(cx + b.w + bevel, cy - b.h - bevel);
+    ctx.lineTo(cx + b.w + bevel, cy - bevel);
+    ctx.lineTo(cx + b.w, cy);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  function loop(now) {
+    const dt = Math.min((now - lastTime) / 1000, 0.05);
+    lastTime = now;
+
+    // Update mover
+    if (state === 'playing' && mover) {
+      mover.x += mover.dir * mover.speed * dt;
+      if (mover.x + mover.w > mover.limit) {
+        mover.x = mover.limit - mover.w;
+        mover.dir = -1;
+      } else if (mover.x < -mover.limit) {
+        mover.x = -mover.limit;
+        mover.dir = 1;
+      }
+    }
+
+    // Smooth camera & shake
+    cameraY += (targetCamY - cameraY) * Math.min(1, dt * 8);
+    if (shake > 0) shake = Math.max(0, shake - dt * 36);
+
+    // Update debris
+    for (let i = debris.length - 1; i >= 0; i--) {
+      const d = debris[i];
+      d.x += d.vx * dt;
+      d.y += d.vy * dt;
+      d.vy -= 900 * dt;
+      d.rot += d.vrot * dt;
+      if (d.y < cameraY - H) debris.splice(i, 1);
+    }
+
+    // Update pulses
+    for (let i = pulses.length - 1; i >= 0; i--) {
+      pulses[i].life -= dt;
+      if (pulses[i].life <= 0) pulses.splice(i, 1);
+    }
+
+    // Update particles
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vy -= 520 * dt;
+      p.life -= dt;
+      if (p.life <= 0) particles.splice(i, 1);
+    }
+
+    // ---- Draw Background Gradient ----
+    const bgHue = (hueBase + score * 4 + 190) % 360;
+    const grad = ctx.createLinearGradient(0, 0, 0, H);
+    grad.addColorStop(0, `hsl(${bgHue}, 52%, 18%)`);
+    grad.addColorStop(1, `hsl(${(bgHue + 40) % 360}, 58%, 34%)`);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, W, H);
+
+    ctx.save();
+    if (shake > 0) {
+      ctx.translate((Math.random() - 0.5) * shake, (Math.random() - 0.5) * shake);
+    }
+
+    const screenBaseY = H * 0.72;
+
+    // Stacked blocks
+    for (const b of blocks) drawBlock(b, screenBaseY);
+
+    // Moving block
+    if (mover) drawBlock(mover, screenBaseY);
+
+    // Perfect pulse waves
+    for (const pl of pulses) {
+      const progress = 1 - pl.life / 0.45;
+      const expand = progress * 34;
+      const cx = W / 2 + pl.x - expand;
+      const cy = screenBaseY - pl.y + cameraY - BLOCK_H - expand * 0.3;
+      ctx.strokeStyle = `hsla(${pl.color}, 95%, 80%, ${pl.life * 2})`;
+      ctx.lineWidth = 4;
+      ctx.strokeRect(cx, cy, pl.w + expand * 2, BLOCK_H + expand * 0.6);
+    }
+
+    // Falling debris
+    for (const d of debris) {
+      const cx = W / 2 + d.x + d.w / 2;
+      const cy = screenBaseY - d.y + cameraY - d.h / 2;
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(d.rot);
+      ctx.fillStyle = d.color.front;
+      ctx.fillRect(-d.w / 2, -d.h / 2, d.w, d.h);
+      ctx.restore();
+    }
+
+    // Particles
+    for (const p of particles) {
+      ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.arc(W / 2 + p.x, screenBaseY - p.y + cameraY, p.size, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+
+    ctx.restore();
+    requestAnimationFrame(loop);
+  }
+
+  resetGame();
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
